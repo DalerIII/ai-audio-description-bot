@@ -1,3 +1,13 @@
+"""Этап 1 пайплайна: распознавание речи (Whisper + VAD) и построение сюжета.
+
+Последовательность работы (generate_subtitles):
+1. Извлекает моно-аудио 16 kHz из фильма (extract_audio).
+2. Находит интервалы речи через Silero VAD и обнуляет тишину/музыку, чтобы Whisper не галлюцинировал.
+3. Определяет язык речи и запускает whisper-cli.exe (-oj).
+4. Записывает субтитры (.srt) и строит по ним хронологический сюжет (_plot.md) в 4 прохода LLM:
+   Вперёд -> Назад -> Разметка событий -> Проверка редактором -> Склейка границ чанков.
+"""
+
 import gc, json, os, re, subprocess, sys, tempfile, time, wave
 from pathlib import Path
 
@@ -6,7 +16,6 @@ from huggingface_hub import hf_hub_download
 
 from config import (
     APP_DIR,
-    DIAR_WORD_SPLIT_GAP_SEC,
     N_THREADS,
     WHISPER_DIR,
     WHISPER_REPO_ID,
@@ -14,7 +23,6 @@ from config import (
     WHISPER_VAD_REPO_ID,
     WHISPER_VAD_MODEL_FILE,
 )
-from diarize import diarize_segments
 from models import chat, close_model
 
 SR = 16000             
@@ -33,6 +41,7 @@ def free():
 
 
 def extract_audio(input_video, output_audio, track=0, sample_rate=16000, mono=True):
+    """Извлекает аудиодорожку из видео через ffmpeg в 16-bit PCM WAV (моно 16 kHz для Whisper)."""
     Path(output_audio).parent.mkdir(parents=True, exist_ok=True)
     cmd = ["ffmpeg", "-y", "-i", input_video, "-map", f"0:a:{track}", "-vn",
            "-acodec", "pcm_s16le", "-ar", str(sample_rate)]
@@ -153,6 +162,7 @@ def _parse_vad_segments(output_text: str) -> list[tuple[float, float]]:
 def _detect_speech_intervals(
     audio_path: Path, vad_model_path: str, stop_event=None
 ) -> list[tuple[float, float]]:
+    """Запускает whisper-vad-speech-segments.exe (Silero VAD) и возвращает список интервалов речи [(start, end)]."""
     vad_exe = _find_whisper_bin("whisper-vad-speech-segments.exe")
     cmd = [
         str(vad_exe),
@@ -176,6 +186,7 @@ def _mute_non_speech(
     intervals: list[tuple[float, float]],
     pad_sec: float = 0.2,
 ) -> None:
+    """Обнуляет всё аудио вне интервалов речи VAD (с запасом 0.2 с), чтобы Whisper не галлюцинировал на музыке."""
     with wave.open(str(src_wav), "rb") as wf:
         params = wf.getparams()
         if params.sampwidth != 2:
@@ -226,61 +237,19 @@ def _clamp_segments_to_vad(
     return clamped
 
 
-def _split_item_by_token_gaps(item: dict, gap_sec: float = DIAR_WORD_SPLIT_GAP_SEC) -> list[dict]:
-    """Если whisper -ojf вернул токены с таймкодами, делит склеенные реплики по внутренним паузам."""
-    tokens = item.get("tokens")
-    if not tokens:
-        text = (item.get("text") or "").strip()
-        if not text or text == "[BLANK_AUDIO]":
-            return []
-        offsets = item["offsets"]
-        return [{"start": offsets["from"] / 1000.0, "end": offsets["to"] / 1000.0, "text": text}]
-
-    chunks: list[dict] = []
-    cur_text: list[str] = []
-    cur_start: float | None = None
-    cur_end: float | None = None
-
-    for tok in tokens:
-        t_str = tok.get("text") or ""
-        if not t_str or (t_str.startswith("[") and t_str.endswith("]")):
-            continue
-        off = tok.get("offsets")
-        if not off:
-            cur_text.append(t_str)
-            continue
-        t_from = off["from"] / 1000.0
-        t_to = max(t_from, off["to"] / 1000.0)
-        if cur_end is not None and (t_from - cur_end) >= gap_sec and "".join(cur_text).strip():
-            chunks.append({
-                "start": cur_start if cur_start is not None else t_from,
-                "end": cur_end,
-                "text": "".join(cur_text).strip(),
-            })
-            cur_text = []
-            cur_start = None
-        if cur_start is None:
-            cur_start = t_from
-        cur_end = t_to
-        cur_text.append(t_str)
-
-    tail = "".join(cur_text).strip()
-    if tail and cur_start is not None and cur_end is not None:
-        chunks.append({"start": cur_start, "end": cur_end, "text": tail})
-
-    if not chunks:
-        text = (item.get("text") or "").strip()
-        if text and text != "[BLANK_AUDIO]":
-            offsets = item["offsets"]
-            chunks.append({"start": offsets["from"] / 1000.0, "end": offsets["to"] / 1000.0, "text": text})
-    return chunks
-
-
 def _parse_whisper_json(json_path: Path) -> list[dict]:
     data = json.loads(json_path.read_text(encoding="utf-8"))
     segments = []
     for item in data.get("transcription", []):
-        segments.extend(_split_item_by_token_gaps(item))
+        text = (item.get("text") or "").strip()
+        if not text or text == "[BLANK_AUDIO]":
+            continue
+        offsets = item["offsets"]
+        segments.append({
+            "start": offsets["from"] / 1000.0,
+            "end": offsets["to"] / 1000.0,
+            "text": text,
+        })
     return segments
 
 
@@ -385,6 +354,7 @@ def transcribe(
     stop_event=None,
     on_progress=None,
 ) -> list[dict]:
+    """Полный цикл распознавания: скачивание моделей -> VAD -> автоопределение языка -> whisper-cli -> подрезка по VAD."""
     whisper_exe = _find_whisper_bin("whisper-cli.exe")
 
     _check_stop(stop_event)
@@ -431,7 +401,7 @@ def transcribe(
         "-l", language or "auto",
         "-mc", "0",
         "-sns",
-        "-ojf",
+        "-oj",
         "-of", str(out_prefix.resolve()),
         "-t", str(N_THREADS),
     ]
@@ -485,9 +455,7 @@ def get_segments(
 def write_srt(segments, path):
     with open(path, "w", encoding="utf-8") as f:
         for i, s in enumerate(segments, 1):
-            spk = (s.get("speaker") or "").strip()
-            line = f"{spk}: {s['text']}" if spk else s["text"]
-            f.write(f"{i}\n{ts(s['start'])} --> {ts(s['end'])}\n{line}\n\n")
+            f.write(f"{i}\n{ts(s['start'])} --> {ts(s['end'])}\n{s['text']}\n\n")
 
 
 EVENT_FORMAT = (
@@ -499,9 +467,9 @@ EVENT_FORMAT = (
 )
 
 PASS_SYSTEM = (
-    "You are reading a movie's subtitles one part at a time. Each subtitle has a [HH:MM:SS] timestamp and speaker "
-    "label (when detected), and long silences are marked. Use speaker labels, context, and time gaps to understand "
-    "who speaks, and use character names only if supported by the dialogue or summary.\n"
+    "You are reading a movie's subtitles one part at a time. Each subtitle has a [HH:MM:SS] timestamp, and long "
+    "silences are marked, but there are no speaker labels: work out who speaks from context and time gaps, and use "
+    "character names only if supported by the dialogue or summary.\n"
     "You are given a summary of everything that happens {side} the current part. "
     "Describe ONLY what happens in the current part — NEVER repeat or copy events from the {side} summary.\n"
     "Distinguish living human speakers from pets/animals or deceased figures (never assign dialogue to a pet or dead character).\n"
@@ -512,8 +480,9 @@ PASS_SYSTEM = (
 )
 
 FINAL_SYSTEM = (
-    "You describe one part of a movie from its numbered subtitles (`N [HH:MM:SS] Speaker: text`). The subtitles have "
-    "timestamps, speaker labels, and silence markers, so use them to track who speaks and spot scene/location/time jumps.\n"
+    "You describe one part of a movie from its numbered subtitles (`N [HH:MM:SS]: text`). The subtitles have "
+    "timestamps and silence markers, so use long time gaps to spot scene/location/time jumps, even though there are "
+    "no speaker labels.\n"
     "You are given summaries of what happens BEFORE and AFTER this part so you know who is who and what the lines refer to. "
     "Describe ONLY what actually happens in the current part's subtitles — NEVER copy or repeat scenes from BEFORE/AFTER.\n"
     "Split the part into whole scenes: one event is one continuous conversation or situation in one place with the same participants. "
@@ -522,7 +491,7 @@ FINAL_SYSTEM = (
     "Each event is {sentences} sentences. Summarize the substance (key decisions, revelations, objects, location, "
     "phone call or flashback if clear) instead of mechanical 'X asks..., Y answers...' chains. "
     "Clearly distinguish who is present in the scene vs who is only mentioned.\n"
-    "Use consistent character names from BEFORE/AFTER and speaker labels; never assign "
+    "Use consistent character names from BEFORE/AFTER when context shows who is speaking; never assign "
     "dialogue to pets/animals or deceased figures.\n"
     "Write the descriptions in {language}.\n\n"
 ) + EVENT_FORMAT
@@ -571,12 +540,10 @@ def _format_sub_lines(segments, a, b, with_numbers: bool) -> str:
             if gap >= 15.0:
                 out.append(f"[... пауза {int(round(gap))} сек ...]")
         stamp = ts(segments[i]["start"])[:8]
-        spk = (segments[i].get("speaker") or "").strip()
-        body = f"{spk}: {segments[i]['text']}" if spk else segments[i]["text"]
         if with_numbers:
-            out.append(f"{i} [{stamp}]: {body}")
+            out.append(f"{i} [{stamp}]: {segments[i]['text']}")
         else:
-            out.append(f"[{stamp}] {body}")
+            out.append(f"[{stamp}] {segments[i]['text']}")
     return "\n".join(out)
 
 
@@ -817,6 +784,7 @@ def merge_across_chunks(llm, events_by_chunk, language, on_progress=None, stop_e
 
 
 def build_plot(segments, llm_loader, language, review=True, on_progress=None, stop_event=None, llm=None):
+    """Строит хронологический пересказ фильма по субтитрам в 4 прохода (вперёд, назад, события, проверка)."""
     chunks = split_chunks(segments, CHUNK_CHARS)
     _check_stop(stop_event)
     owns_llm = llm is None
@@ -897,12 +865,12 @@ def generate_subtitles(input_video, output_srt, output_plot=None, llm_loader=Non
                        model_name=None, language=None, batch_size=4, detect_sec=120,
                        plot_language="Russian", review=True, stop_event=None,
                        on_progress=None):
+    """Главная точка входа Этапа 1: Whisper -> .srt -> построение сюжета (_plot.md)."""
     workdir = Path("work") / Path(input_video).stem
     workdir.mkdir(parents=True, exist_ok=True)
 
     has_plot = llm_loader is not None and output_plot is not None
-    subs_span = 0.20 if has_plot else 0.70
-    diar_span = 0.15 if has_plot else 0.30
+    subs_span = 0.20 if has_plot else 1.0
 
     def _subs_cb(stage_frac, step_frac, text):
         _emit(on_progress, stage_frac * subs_span, step_frac, text)
@@ -916,55 +884,19 @@ def generate_subtitles(input_video, output_srt, output_plot=None, llm_loader=Non
         stop_event=stop_event,
         on_progress=_subs_cb if on_progress is not None else None,
     )
+    write_srt(segments, output_srt)
 
-    needs_diar = bool(segments) and not all(s.get("speaker") for s in segments)
-    llm = None
-    try:
-        if (needs_diar or has_plot) and llm_loader is not None:
-            _check_stop(stop_event)
-            _emit(on_progress, subs_span, None, "Загрузка языковой модели для диаризации и сюжета...")
-            llm = llm_loader()
+    if has_plot:
+        def _plot_cb(stage_frac, step_frac, text):
+            _emit(on_progress, 0.20 + stage_frac * 0.80, step_frac, text)
 
-        if needs_diar:
-            def _diar_cb(frac, text):
-                _emit(on_progress, subs_span + frac * diar_span, frac, text)
-
-            segments = diarize_segments(
-                input_video,
-                workdir,
-                segments,
-                llm=llm,
-                language=plot_language,
-                fallback_wav=workdir / "audio_16k.wav",
-                stop_event=stop_event,
-                on_progress=_diar_cb if on_progress is not None else None,
-            )
-            (workdir / "segments.json").write_text(
-                json.dumps(segments, ensure_ascii=False), encoding="utf-8"
-            )
-
-        write_srt(segments, output_srt)
-
-        if has_plot:
-            plot_start = subs_span + diar_span
-            plot_span = 1.0 - plot_start
-
-            def _plot_cb(stage_frac, step_frac, text):
-                _emit(on_progress, plot_start + stage_frac * plot_span, step_frac, text)
-
-            events = build_plot(
-                segments,
-                llm_loader,
-                plot_language,
-                review,
-                on_progress=_plot_cb if on_progress is not None else None,
-                stop_event=stop_event,
-                llm=llm,
-            )
-            write_plot(events, output_plot)
-    finally:
-        if llm is not None:
-            close_model(llm)
-            del llm; free()
-
+        events = build_plot(
+            segments,
+            llm_loader,
+            plot_language,
+            review,
+            on_progress=_plot_cb if on_progress is not None else None,
+            stop_event=stop_event,
+        )
+        write_plot(events, output_plot)
     return output_srt

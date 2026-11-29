@@ -1,5 +1,12 @@
-# Временная локальная заглушка озвучки на базе Piper TTS (вместо нестабильного edge_tts).
-# Полностью сохраняет внешний интерфейс async def speak(text, target_sec, out, lang="ru", ...).
+"""Этап 3 пайплайна (озвучка): локальный синтез речи через Piper TTS.
+
+Как работает speak(text, target_sec, out, lang):
+1. Чистит текст от markdown и спецсимволов (_clean_text).
+2. При первом запуске скачивает piper.exe и нужную голосовую ONNX-модель (ru / en / es и др.).
+3. Синтезирует WAV и проверяет длительность: если фраза длиннее окна паузы target_sec,
+   ускоряет её через ffmpeg-фильтр atempo (до 2.5x), чтобы озвучка не залезла на диалоги фильма.
+4. Сохраняет результат в voices/voice_<start>_<end>.mp3.
+"""
 
 import asyncio
 import os
@@ -153,6 +160,7 @@ def _build_atempo_filter(speed: float) -> str:
 
 
 def _speak_sync(text: str, target_sec: float, out: str, lang: str = "ru", tolerance: float = 0.05) -> float:
+    """Синхронно синтезирует речь через piper.exe, при необходимости ускоряет через ffmpeg atempo и сохраняет MP3."""
     cleaned = _clean_text(text)
     if target_sec <= 0:
         raise ValueError(f"Некорректный target_sec: {target_sec}")

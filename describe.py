@@ -1,3 +1,13 @@
+"""Этап 3 пайплайна (текстовая часть): генерация тифлокомментария по кадрам паузы.
+
+Полный цикл describe_scene для одной паузы:
+1. Вырезает кадры паузы (slicing.slice).
+2. Собирает контекст сцены (build_scene_context): предыстория + текущий сюжет + ближайшие субтитры + прошлые комментарии.
+3. Отправляет кадры в мультимодальную нейросеть (image_comment) — одним запросом или батчами с нахлёстом в 1 кадр.
+4. Сжимает покадровые заметки в лаконичный дикторский текст (summarizer) под лимит слов и выбранный язык.
+5. Проверяет грамматику и орфографию (proofread_summary), отбрасывая пустые сцены («ПРОПУСК» / «SKIP» / «OMITIR»).
+"""
+
 import base64
 import os
 import re
@@ -138,6 +148,7 @@ def subtitles_window(llm, subs, start, end):
 
 
 def build_scene_context(llm, entries, subtitles_path, start, end, context=None):
+    """Собирает текстовый контекст сцены (сюжет до/во время/после + окно субтитров + прошлые комментарии)."""
     past, now, future, plot_mode = locate_plot(entries, start, end)
     summary, recent, folded = plot_past_context(llm, past, context)
     recent_summaries = list((context or {}).get("recent_summaries") or [])
@@ -193,11 +204,11 @@ def build_scene_context(llm, entries, subtitles_path, start, end, context=None):
         )
 
     if before:
-        parts.append("Реплики прямо перед паузой:\n" + "\n".join(before))
+        parts.append("Реплики прямо перед паузой (говорящий не подписан):\n" + "\n".join(before))
     if during:
-        parts.append("Реплики внутри окна:\n" + "\n".join(during))
+        parts.append("Реплики внутри окна (говорящий не подписан):\n" + "\n".join(during))
     if after:
-        parts.append("Реплики сразу после паузы:\n" + "\n".join(after))
+        parts.append("Реплики сразу после паузы (говорящий не подписан):\n" + "\n".join(after))
 
     return "\n\n".join(parts), {
         "past_summary": summary,
@@ -309,6 +320,7 @@ def _build_batch_messages(
 
 
 def image_comment(llm, ctx_text, start, shift, on_progress=None, lang=DEFAULT_COMMENT_LANGUAGE):
+    """Считает, сколько кадров влезает в n_ctx, и прогоняет их через VLM одним запросом или батчами с overlap=1."""
     prompts = get_comment_prompts(lang)
     total_frames = sum(1 for f in os.listdir("frames") if re.fullmatch(r"frame\d+\.jpg", f))
     if total_frames == 0:
@@ -393,6 +405,7 @@ def image_comment(llm, ctx_text, start, shift, on_progress=None, lang=DEFAULT_CO
 
 
 def summarizer(llm, scene_log, max_words, ctx_text, allow_skip=True, lang=DEFAULT_COMMENT_LANGUAGE):
+    """Превращает покадровый лог в связный дикторский текст (до max_words слов) на выбранном языке."""
     lang = normalize_comment_lang(lang)
     prompts = get_comment_prompts(lang)
     if isinstance(scene_log, str):
@@ -444,6 +457,7 @@ def summarizer(llm, scene_log, max_words, ctx_text, allow_skip=True, lang=DEFAUL
 
 
 def proofread_summary(llm, text: str, lang: str = DEFAULT_COMMENT_LANGUAGE) -> str:
+    """Прогоняет готовый комментарий через корректор LLM (исправляет опечатки и падежи без изменения смысла)."""
     if not text or not text.strip() or is_skip_summary(text):
         return text
 
@@ -472,6 +486,7 @@ def proofread_summary(llm, text: str, lang: str = DEFAULT_COMMENT_LANGUAGE) -> s
 def describe_scene(llm, plot_path, subtitles_path, video_path, period,
                    pause_index, shift, max_words, context=None, on_progress=None,
                    lang=DEFAULT_COMMENT_LANGUAGE):
+    """Полный проход по одной паузе: кадры -> контекст -> VLM-описание -> пересказ -> корректура."""
     lang = normalize_comment_lang(lang)
 
     def emit(frac, text):

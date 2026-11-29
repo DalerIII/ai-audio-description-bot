@@ -1,3 +1,11 @@
+"""Чтение готового файла сюжета (_plot.md) и поиск нужных эпизодов по времени паузы.
+
+Используется в describe.py, чтобы для каждой безмолвной паузы фильма подобрать:
+- past (что происходило раньше),
+- now (в какой эпизод или на стык каких двух сцен попадает пауза),
+- future (что будет сразу после — как ориентир по именам).
+"""
+
 import re
 from dataclasses import dataclass
 
@@ -47,6 +55,7 @@ def _is_duplicate_entry(prev: PlotEntry, curr: PlotEntry) -> bool:
 
 
 def parse_plot(path: str) -> list[PlotEntry]:
+    """Разбирает _plot.md со строками вида '[HH:MM:SS - HH:MM:SS] описание' в отсортированный список PlotEntry."""
     raw_entries: list[PlotEntry] = []
     with open(path, "r", encoding="utf-8") as f:
         for raw in f:

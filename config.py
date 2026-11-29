@@ -3,7 +3,7 @@
 Здесь собраны:
 - пути к локальным утилитам (ffmpeg, llama-server, whisper, piper);
 - настройки нейросети (контекст, слои на GPU, модель по умолчанию);
-- параметры диаризации, бюджета контекста и вырезки кадров;
+- параметры бюджета контекста и вырезки кадров;
 - тексты системных промптов на русском, английском и испанском языках.
 """
 
@@ -60,14 +60,6 @@ USE_MLOCK = False          # блокировать модель в RAM
 OFFLOAD_KQV = True         # KV-кэш на GPU
 # === [/EXTRA SERVER ARGS] ===
 
-# ---- диаризация (собственная: Audio + Сцены + LLM) ----
-DIAR_REPO_ID = "Wespeaker/wespeaker-voxceleb-campplus-LM"
-DIAR_MODEL_FILE = "voxceleb_CAM++_LM.onnx"
-DIAR_SCENE_GAP_SEC = 8.0          # пауза между репликами, разделяющая разговорные сцены
-DIAR_ANCHOR_MIN_SEC = 1.4         # минимальная длина «якорной» реплики для кластеризации голосов
-DIAR_SIM_THRESHOLD = 0.42         # порог косинусной близости голосов внутри сцены
-DIAR_WORD_SPLIT_GAP_SEC = 0.45    # микропауза внутри субтитра для разделения склеенных реплик
-
 # ---- бюджеты контекста по сюжету и субтитрам (в токенах) ----
 LAST_SUMMARY_COUNT = 2           # сколько последних озвученных комментариев помнить для связности
 PLOT_PAST_RECENT_TOKENS = 500    # недавние эпизоды, дословно
@@ -96,7 +88,7 @@ DEFAULT_COMMENT_LANGUAGE = "ru"
 PLOT_CONTEXT_TEMPLATE = """Ты — профессиональный тифлокомментатор. Незрячий слушатель слышит голоса и звуки фильма, но не видит экран. Тебе даны «Контекст сцены» и последовательность кадров одной паузы с шагом около 1 секунды.
 
 КАК ОПРЕДЕЛЯТЬ ИМЕНА ПЕРСОНАЖЕЙ (ВАЖНО):
-- Обязательно сопоставляй людей в кадре с героями из разделов «Сюжет на момент сцены», «Недавние события сюжета» и соседних субтитров с указанием говорящих.
+- Обязательно сопоставляй людей в кадре с героями из разделов «Сюжет на момент сцены», «Недавние события сюжета» и соседних субтитров.
 - Если по сюжету в этой сцене действуют или разговаривают, например, мужчина и женщина (скажем, Бэр и Ники), то мужчина в кадре — это Бэр, а женщина — Ники. ВСЕГДА называй их по именам, а не «мужчина» / «женщина»!
 - Не путай живых людей в кадре с животными (кошкой/собакой) и с персонажами, которых герои только упоминают в разговоре (умершие или отсутствующие).
 - Нейтральные слова («мужчина», «женщина», «официант», «прохожий», «гость») используй ТОЛЬКО для безымянных эпизодических лиц из массовки/обслуги либо когда в кадре несколько героев одного пола и ни сюжет, ни действие не позволяют понять, кто из них кто.
@@ -167,7 +159,7 @@ PLOT_CONTEXT_TEMPLATE_EN = """You are a professional audio describer. A blind li
 Write ALL frame descriptions strictly in English, even if the plot or subtitles in the context are in another language.
 
 HOW TO IDENTIFY CHARACTER NAMES (IMPORTANT):
-- Match the people on screen with the characters listed in the scene context (current plot episode, recent plot events, and nearby speaker-labeled subtitles).
+- Match the people on screen with the characters listed in the scene context (current plot episode, recent plot events, and nearby subtitles).
 - If the plot shows that a man and a woman in this scene are, for example, Bear and Nikki, ALWAYS refer to them by their names rather than "a man" / "a woman".
 - Do not confuse people on screen with animals (e.g. a cat/dog) or with characters only mentioned in dialogue (deceased or absent).
 - Use neutral labels ("a man", "a woman", "a waiter", "a passerby") ONLY for unnamed background extras or when multiple same-sex characters appear and context cannot distinguish them.
@@ -229,7 +221,7 @@ PLOT_CONTEXT_TEMPLATE_ES = """Eres un audiodescriptor profesional. Un oyente cie
 Escribe TODAS las descripciones estrictamente en español, aunque el argumento o los subtítulos del contexto estén en otro idioma.
 
 CÓMO IDENTIFICAR LOS NOMBRES DE LOS PERSONAJES (IMPORTANTE):
-- Relaciona a las personas en pantalla con los personajes del contexto de la escena (argumento actual, eventos recientes y subtítulos cercanos con hablantes).
+- Relaciona a las personas en pantalla con los personajes del contexto de la escena (argumento actual, eventos recientes y subtítulos cercanos).
 - Si según el argumento en esta escena aparecen, por ejemplo, Bear y Nikki, llámalos SIEMPRE por sus nombres y no «un hombre» / «una mujer».
 - No confundas a las personas en pantalla con animales (gato/perro) ni con personajes solo mencionados en el diálogo (fallecidos o ausentes).
 - Usa términos neutros («un hombre», «una mujer», «un camarero», «un transeúnte») SOLO para figurantes sin nombre o cuando haya varios personajes del mismo sexo imposibles de distinguir por el contexto.

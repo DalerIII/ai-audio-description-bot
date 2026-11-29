@@ -1,3 +1,11 @@
+"""Этап 2 пайплайна + нарезка кадров для Этапа 3 (работа с субтитрами и ffmpeg/ffprobe).
+
+Отвечает за:
+- поиск пауз между репликами длиннее заданного порога (find_pauses);
+- чтение метаданных видео (длительность, FPS) через ffprobe с кэшированием;
+- быструю нарезку кадров паузы с заданным шагом (frame_step) в папку frames/ для отправки в VLM.
+"""
+
 from fractions import Fraction
 from functools import lru_cache
 import json
@@ -115,6 +123,7 @@ def load_subtitles(file_path):
 
 
 def find_pauses(file_path, period):
+    """Ищет промежутки тишины между соседними субтитрами длительностью >= period секунд."""
     pauses = []
     subs = load_subtitles(file_path)
 
@@ -204,6 +213,7 @@ def scene_window(pause_index, subtitles_path, period, video_path=None):
 
 
 def slice(pause_index, shift, subtitles_path, period, video_path):
+    """Вырезает кадры одной паузы с шагом shift секунд в папку frames/ (с резервным покадровым режимом)."""
     shift = float(shift)
     if shift <= 0:
         raise ValueError(f"Некорректный шаг вырезания кадров: {shift}")

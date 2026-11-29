@@ -1,3 +1,13 @@
+"""Этап 4 пайплайна: финальный монтаж аудиодорожки и сборка итогового видео.
+
+Как работает add_sound:
+1. Выгружает оригинальный звук фильма в сырой PCM-файл orig.raw (48 kHz стерео) и открывает его через np.memmap,
+   чтобы редактировать многочасовой фильм прямо на диске без расхода гигабайт RAM.
+2. На интервалах каждого файла из voices/ приглушает оригинальный звук (умножает на коэффициент duck).
+3. Декодирует каждый MP3-комментарий из voices/ и подмешивает его поверх приглушённого оригинала.
+4. Муксит исходное видео (-c:v copy, без перекодирования) + новую AAC-дорожку в result/tiflo_<фильм>.mp4.
+"""
+
 import os
 import subprocess
 import sys
@@ -20,11 +30,13 @@ def _ffmpeg_run_kwargs():
 
 
 def parse_name(name):
+    """Извлекает (start, end) в секундах из имени файла вида 'voice_572.12_583.74.mp3'."""
     _, start, end = Path(name).stem.rsplit("_", 2)
     return float(start), float(end)
 
 
 def decode_voice(path):
+    """Декодирует MP3-файл озвучки в 16-bit моно PCM (48 kHz) для подмешивания в общую дорожку."""
     cmd = ["ffmpeg", "-v", "error", "-i", path,
            "-f", "s16le", "-ac", "1", "-ar", str(SR), "-"]
     raw = subprocess.run(
@@ -38,6 +50,7 @@ def decode_voice(path):
 
 
 def add_sound(video_path, duck, pad, output_path, on_progress=None):
+    """Приглушает оригинал на паузах, накладывает все MP3 из voices/ и собирает итоговый MP4 без перекодирования видео."""
     def emit(stage_frac, step_frac, text):
         if on_progress is not None:
             on_progress(stage_frac, step_frac, text)
